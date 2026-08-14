@@ -1,0 +1,102 @@
+version: "3"
+
+vars:
+  CONTAINER_BIN: docker
+  COMPOSE_FILE: compose.yaml
+  CONTAINER_NAME: yamcs
+  IMAGE_NAME: yamcs
+  GIT_URL: https://github.com/yamcs/yamcs
+  GIT_COMMIT: master
+  YAMCS_VERSION:
+    sh: grep -m1 '<version>' ../pom.xml | sed 's/.*<version>\(.*\)<\/version>.*/\1/'
+  YAMCS_HOST_PORT: 8090
+  YAMCS_EXAMPLE: '{{.YAMCS_EXAMPLE | default "simulation"}}'
+
+  # ── Yamcs runtime paths ───────────────────────────────────────────────
+  YAMCS_USER: yamcs
+  YAMCS_PATH: /opt/yamcs
+  YAMCS_BIN_DIR: '{{.YAMCS_PATH}}/bin'
+  YAMCS_ETC_DIR: '{{.YAMCS_PATH}}/etc'
+  YAMCS_DATA_DIR: '{{.YAMCS_PATH}}/data'
+  YAMCS_CACHE_DIR: '{{.YAMCS_PATH}}/cache'
+  YAMCS_VAR_DIR: '{{.YAMCS_PATH}}/var'
+  YAMCS_LOG_CONFIG: '{{.YAMCS_PATH}}/etc'
+  YAMCS_LOG_LEVEL: 4
+  YAMCS_NETTY_LEAK_DETECTION_LEVEL: DISABLED
+
+  # ── ANSI colors ────────────────────────────────────────────────────────
+  BLUE: '\033[34m'
+  YELLOW: '\033[33m'
+  GREEN: '\033[32m'
+  RESET: '\033[0m'
+
+tasks:
+  default:
+    desc: Show available tasks
+    cmds:
+      - task --list
+
+  docker:build:
+    desc: Build the yamcs container image
+    cmds:
+      - "GIT_URL={{.GIT_URL}} GIT_COMMIT={{.GIT_COMMIT}} YAMCS_VERSION={{.YAMCS_VERSION}} {{.CONTAINER_BIN}} compose -f {{.COMPOSE_FILE}} build"
+
+  docker:up:
+    desc: Start yamcs container (set YAMCS_EXAMPLE=simulation to run an example)
+    aliases:
+      - docker:start
+    cmds:
+      - "GIT_URL={{.GIT_URL}} GIT_COMMIT={{.GIT_COMMIT}} YAMCS_VERSION={{.YAMCS_VERSION}} YAMCS_EXAMPLE={{.YAMCS_EXAMPLE}} {{.CONTAINER_BIN}} compose -f {{.COMPOSE_FILE}} up -d --build --remove-orphans"
+      - task: docker:message
+
+  docker:down:
+    desc: Stop yamcs container
+    aliases:
+      - docker:stop
+    cmds:
+      - "{{.CONTAINER_BIN}} compose -f {{.COMPOSE_FILE}} down --remove-orphans"
+
+  docker:logs:
+    desc: Follow yamcs container logs
+    cmds:
+      - "{{.CONTAINER_BIN}} logs -f {{.CONTAINER_NAME}}"
+
+  docker:shell:
+    desc: Open a shell in the running yamcs container
+    cmds:
+      - "{{.CONTAINER_BIN}} exec -it {{.CONTAINER_NAME}} /bin/bash"
+
+  docker:clean:
+    desc: Stop containers and remove volumes
+    cmds:
+      - "{{.CONTAINER_BIN}} compose -f {{.COMPOSE_FILE}} down --remove-orphans -v"
+
+  docker:version:
+    desc: Show the yamcs version baked into the image
+    cmds:
+      - "{{.CONTAINER_BIN}} exec {{.CONTAINER_NAME}} cat /opt/yamcs/VERSION"
+
+  docker:examples:
+    desc: List available examples in the image
+    cmds:
+      - "{{.CONTAINER_BIN}} exec {{.CONTAINER_NAME}} ls -1 /opt/yamcs/examples/"
+
+  docker:message:
+    desc: Display Yamcs connection info
+    cmds:
+      - 'printf "\n{{.GREEN}}Yamcs{{.RESET}} available at:  {{.YELLOW}}http://localhost:{{.YAMCS_HOST_PORT}}{{.RESET}}\n"'
+      - 'printf "  Version:              {{.GREEN}}{{.YAMCS_VERSION}}{{.RESET}} ({{.BLUE}}{{.GIT_COMMIT}}{{.RESET}})\n"'
+      - 'printf "  View logs:            {{.GREEN}}task docker:logs{{.RESET}}\n"'
+      - 'printf "  Open shell:           {{.GREEN}}task docker:shell{{.RESET}}\n"'
+      - 'printf "\n"'
+    silent: true
+
+  docker:doitall:
+    desc: Full restart (stop, clean, build, start)
+    aliases:
+      - docker:restart
+    cmds:
+      - task: docker:down
+      - task: docker:clean
+      - task: docker:up
+      - task: docker:message

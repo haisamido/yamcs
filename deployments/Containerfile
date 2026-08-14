@@ -1,0 +1,154 @@
+ARG GIT_URL=https://github.com/yamcs/yamcs
+ARG GIT_COMMIT=master
+
+###############################################################################
+# Stage 1 - Builder
+###############################################################################
+FROM maven:3.9.9-eclipse-temurin-17 AS builder
+
+ARG MAVEN_HTTPS_PROXY
+ARG HTTPS_PROXY
+ARG HTTP_PROXY
+ARG DEPLOYMENT_ENVIRO
+
+ENV MAVEN_HTTPS_PROXY=$MAVEN_HTTPS_PROXY
+ENV HTTPS_PROXY=$HTTPS_PROXY
+ENV HTTP_PROXY=$HTTP_PROXY
+ENV DEPLOYMENT_ENVIRO=${DEPLOYMENT_ENVIRO}
+
+# Node.js for building the yamcs-web Angular frontend
+ARG NODE_MAJOR=24
+RUN curl -fsSL https://deb.nodesource.com/setup_${NODE_MAJOR}.x | bash - && \
+    apt-get install -y --no-install-recommends nodejs && \
+    rm -rf /var/lib/apt/lists/*
+
+ARG GIT_URL
+ARG GIT_COMMIT
+
+WORKDIR /build
+RUN git clone -b ${GIT_COMMIT} --depth 1 ${GIT_URL} yamcs-src
+WORKDIR /build/yamcs-src
+
+# Build the web frontend (Angular) before Maven so the JAR includes the UI
+RUN cd yamcs-web/src/main/webapp && \
+    npm install && \
+    npm run build
+
+# Build all modules including examples
+RUN mkdir -p /opt/yamcs/bin /opt/yamcs/lib /opt/yamcs/lib/ext \
+             /opt/yamcs/etc /opt/yamcs/examples && \
+    YAMCS_VERSION=$(mvn help:evaluate -Dexpression=project.version -q -DforceStdout) && \
+    echo "${YAMCS_VERSION}" > /opt/yamcs/VERSION && \
+    mvn install -DskipTests -q && \
+    # Assemble runtime layout
+    cp yamcs-core/wrappers/yamcsd yamcs-core/wrappers/yamcsadmin /opt/yamcs/bin/ && \
+    chmod +x /opt/yamcs/bin/* && \
+    # Module JARs (exclude sources, javadoc, and test JARs)
+    for mod in yamcs-api yamcs-core yamcs-web yamcs-xtce yamcs-tse simulator; do \
+      if [ -d "$mod/target" ]; then \
+        find "$mod/target" -maxdepth 1 -name '*.jar' \
+          -not -name '*-sources.jar' \
+          -not -name '*-javadoc.jar' \
+          -not -name '*-tests.jar' \
+          -exec cp {} /opt/yamcs/lib/ \; ; \
+      fi; \
+    done && \
+    # Example JARs (config-only, but needed on classpath for yamcs:run references)
+    for ex in examples/*/target; do \
+      [ -d "$ex" ] && find "$ex" -maxdepth 1 -name '*.jar' \
+        -not -name '*-sources.jar' \
+        -exec cp {} /opt/yamcs/lib/ \; ; \
+    done && \
+    # Transitive runtime dependencies
+    mvn -pl yamcs-core,yamcs-web,yamcs-tse dependency:copy-dependencies \
+        -DoutputDirectory=/opt/yamcs/lib \
+        -DincludeScope=runtime \
+        -Dsilent=true && \
+    # Sample configuration files
+    cp distribution/etc/*.sample /opt/yamcs/etc/ 2>/dev/null || true
+
+# Copy all example configurations into /opt/yamcs/examples/<name>/
+RUN for ex in examples/*/src/main/yamcs; do \
+      name=$(basename $(dirname $(dirname $(dirname "$ex")))); \
+      mkdir -p /opt/yamcs/examples/${name}; \
+      cp -a ${ex}/* /opt/yamcs/examples/${name}/; \
+    done
+
+###############################################################################
+# Stage 2 - Runtime
+###############################################################################
+FROM eclipse-temurin:17-jdk
+
+RUN apt-get update && \
+    apt-get upgrade -y && \
+    apt-get install -y --no-install-recommends \
+        netcat-traditional netcat-openbsd iputils-ping \
+        git jq tmux tree vim less curl wget ca-certificates tar gzip gosu acl xq && \
+    apt-get clean && \
+    rm -rf /var/lib/apt/lists/*
+
+#--- Source traceability
+ARG GIT_URL
+ARG GIT_COMMIT
+
+ENV GIT_URL=${GIT_URL}
+ENV GIT_COMMIT=${GIT_COMMIT}
+
+#--- Shared group (cross-service volume access)
+ARG MISSION_SC=mission-sc
+ARG SHARED_GID=10000
+
+RUN if getent group ${SHARED_GID} >/dev/null 2>&1; then \
+        groupmod -n ${MISSION_SC} $(getent group ${SHARED_GID} | cut -d: -f1); \
+    else \
+        groupadd -r -g ${SHARED_GID} ${MISSION_SC}; \
+    fi
+
+ENV SHARED_GID=${SHARED_GID}
+
+#--- Service user
+ARG SERVICE_UID=10001
+ARG SERVICE_GID=10001
+
+ENV SERVICE_UID=${SERVICE_UID}
+ENV SERVICE_GID=${SERVICE_GID}
+
+RUN groupadd -r -g ${SERVICE_GID} yamcs && \
+    useradd -r -u ${SERVICE_UID} -g yamcs -G ${MISSION_SC} -d /opt/yamcs -s /sbin/nologin yamcs && \
+    mkdir -p /opt/yamcs/etc \
+             /opt/yamcs/mdb \
+             /opt/yamcs/incoming \
+             /opt/yamcs/displays \
+             /opt/yamcs/decoders \
+             /opt/yamcs/yamcs-data \
+             /opt/yamcs/cache \
+             /opt/yamcs/log \
+             /opt/yamcs/var/run \
+             /opt/yamcs/lib/ext && \
+    chown -R yamcs:yamcs /opt/yamcs
+
+COPY --from=builder --chown=yamcs:yamcs /opt/yamcs /opt/yamcs
+
+ENV HOME=/opt/yamcs
+ENV YAMCS_VERSION_FILE=/opt/yamcs/VERSION
+USER ${SERVICE_UID}:${SERVICE_GID}
+
+#--- OCI image labels
+ARG OCI_SOURCE=""
+ARG OCI_REVISION=""
+ARG OCI_CREATED=""
+ARG OCI_TITLE="yamcs"
+ARG OCI_VENDOR=""
+ARG BUILD_HOST=""
+
+ENV BUILD_HOST=${BUILD_HOST}
+
+LABEL org.opencontainers.image.source="${OCI_SOURCE}" \
+      org.opencontainers.image.revision="${OCI_REVISION}" \
+      org.opencontainers.image.created="${OCI_CREATED}" \
+      org.opencontainers.image.title="${OCI_TITLE}" \
+      org.opencontainers.image.vendor="${OCI_VENDOR}" \
+      org.opencontainers.image.build.host="${BUILD_HOST}"
+
+COPY entrypoint.sh /entrypoint.sh
+CMD ["/entrypoint.sh"]

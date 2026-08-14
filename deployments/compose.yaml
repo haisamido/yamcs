@@ -1,0 +1,59 @@
+name: yamcs
+
+services:
+  yamcs:
+    image: ${YAMCS_IMAGE:-yamcs:latest}
+    build:
+      context: .
+      dockerfile: Containerfile
+      args:
+        GIT_URL: ${GIT_URL:-https://github.com/yamcs/yamcs}
+        GIT_COMMIT: ${GIT_COMMIT:-master}
+        MISSION_SC: ${MISSION_SC:-mission-sc}
+        OCI_SOURCE: ${OCI_SOURCE:-}
+        OCI_REVISION: ${OCI_REVISION:-}
+        OCI_CREATED: ${OCI_CREATED:-}
+        OCI_VENDOR: ${OCI_VENDOR:-}
+        BUILD_HOST: ${BUILD_HOST:-}
+      tags:
+        - ${YAMCS_IMAGE:-yamcs:latest}
+        - yamcs:${YAMCS_VERSION:-latest}
+    user: "0:0"
+    command: "/entrypoint.sh"
+    container_name: ${CONTAINER_NAME:-yamcs}
+    hostname: ${CONTAINER_NAME:-yamcs}
+    working_dir: /opt/yamcs
+    restart: on-failure
+    environment:
+      SERVICE_UID: ${SERVICE_UID:-10001}
+      SERVICE_GID: ${SERVICE_GID:-10001}
+      YAMCS_EXAMPLE: ${YAMCS_EXAMPLE:-simulation}
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8090"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "5"
+        compress: "true"
+    volumes:
+      - yamcs-data:/opt/yamcs/yamcs-data
+    ports:
+      - "${YAMCS_HOST_PORT:-8090}:8090"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      mission-network:
+        aliases:
+          - yamcs
+
+networks:
+  mission-network:
+    external: false
+
+volumes:
+  yamcs-data:
